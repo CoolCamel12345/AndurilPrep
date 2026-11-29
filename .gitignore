@@ -15,3 +15,5 @@ codegen/
 *.fig
 *.png
 *.mat
+*.gif
+*.mp4
