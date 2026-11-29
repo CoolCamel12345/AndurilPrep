@@ -1,0 +1,17 @@
+# macOS
+.DS_Store
+
+# MATLAB autosave / editor backups
+*.asv
+*.m~
+
+# MATLAB generated files
+*.mex*
+slprj/
+*.slxc
+codegen/
+
+# Output artifacts
+*.fig
+*.png
+*.mat
