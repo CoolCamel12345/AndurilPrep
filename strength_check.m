@@ -4,9 +4,9 @@ function strength = strength_check(beam, analysis, allowables)
 %   strength = strength_check(beam, analysis, allowables)
 %
 %   Inputs:
-%     beam       - struct with field P (applied load magnitude) [N]
-%     analysis   - results from cantilever_analysis (uses x, stress_top,
-%                  stress_bottom)
+%     beam       - v1.0 beam struct (uses P) or a v1.2 beam_model (no P)
+%     analysis   - results from cantilever_analysis or beam_analysis
+%                  (uses x, stress_top, stress_bottom)
 %     allowables - struct from default_allowables (sigma_y, sigma_u, FS_y, FS_u)
 %
 %   Demand at each x is the larger outer-fiber stress MAGNITUDE:
@@ -15,16 +15,19 @@ function strength = strength_check(beam, analysis, allowables)
 %   (true for the placeholder steel). The sign of each fiber is still
 %   available in 'analysis' (top = tension, bottom = compression here).
 %
-%   Limit load: stress is linear in P, so RF scales as 1/P and
-%       MS + 1 = RF/FS   ->   P_limit = P * (1 + MS_min)
-%   is the load at which the critical point reaches exactly MS = 0.
+%   Limit load factor: stress is linear in the loads, so scaling EVERY load
+%   by a factor lambda scales RF by 1/lambda. The factor that brings the
+%   critical point to exactly MS = 0 is
+%       lambda_limit = 1 + MS_min
+%   For a single load P (v1.0 cantilever) this is P_limit = P * (1 + MS_min).
 %
 %   Outputs (struct):
 %     strength.x         - positions [m]
 %     strength.demand    - stress magnitude used in the check [Pa]
 %     strength.yield     - margin_of_safety output vs sigma_y / FS_y, plus:
 %                            .min_MS, .x_critical, .RF_critical,
-%                            .status_critical, .P_limit
+%                            .status_critical, .load_factor_limit,
+%                            .P_limit (NaN if the model has no single P)
 %     strength.ultimate  - same, vs sigma_u / FS_u
 %     strength.governing - "yield" or "ultimate" (whichever has lower MS)
 %     strength.pass      - true if both checks pass everywhere
@@ -34,9 +37,14 @@ function strength = strength_check(beam, analysis, allowables)
     strength.x      = analysis.x;
     strength.demand = max(abs(analysis.stress_top), abs(analysis.stress_bottom));
 
-    strength.yield    = check_one(strength.demand, strength.x, beam.P, ...
+    if isfield(beam, 'P')
+        P = beam.P;
+    else
+        P = NaN;   % general load set: use load_factor_limit instead
+    end
+    strength.yield    = check_one(strength.demand, strength.x, P, ...
                                   allowables.sigma_y, allowables.FS_y);
-    strength.ultimate = check_one(strength.demand, strength.x, beam.P, ...
+    strength.ultimate = check_one(strength.demand, strength.x, P, ...
                                   allowables.sigma_u, allowables.FS_u);
 
     if strength.ultimate.min_MS < strength.yield.min_MS
@@ -60,6 +68,7 @@ function check = check_one(demand, x, P, allowable, FS)
         check.x_critical      = NaN;
         check.RF_critical     = NaN;
         check.status_critical = "NO_DEMAND";
+        check.load_factor_limit = NaN;
         check.P_limit         = NaN;
         return
     end
@@ -68,5 +77,6 @@ function check = check_one(demand, x, P, allowable, FS)
     check.x_critical      = x(idx);
     check.RF_critical     = check.RF(idx);
     check.status_critical = check.status(idx);
-    check.P_limit         = P * (1 + check.min_MS);
+    check.load_factor_limit = 1 + check.min_MS;
+    check.P_limit         = P * check.load_factor_limit;
 end

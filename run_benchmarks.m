@@ -133,6 +133,17 @@
 %                M_max = 375*0.375 - 1000*0.375^2/2
 %                      = 140.625 - 70.3125                     = 70.3125 N*m
 % -------------------------------------------------------------------------
+% v1.2 STRENGTH CHECK ON GENERAL BEAMS (placeholder allowables as above)
+% -------------------------------------------------------------------------
+% A) SS + UDL: sigma_max = 12 MPa at midspan
+%       MS_y = 250/(12*1.25) - 1 = 16.666667 - 1               = 15.666667
+%       limit load factor lambda_y = 1 + MS_y                  = 16.666667
+%       (i.e. w could rise to 16,666.67 N/m before MS_y = 0)
+% E) Overhang: |M| is largest over the ROLLER (x = 0.75), not under the load:
+%       sigma = 96000 * 250 = 24 MPa
+%       MS_y = 250/(24*1.25) - 1 = 8.3333333 - 1               = 7.3333333
+%       MS_u = 400/(24*1.50) - 1 = 11.111111 - 1               = 10.111111
+% -------------------------------------------------------------------------
 
 clear; clc;
 
@@ -451,6 +462,34 @@ analysis_checks = {
     'Point outside the beam is rejected',                throws(@() beam_analysis(cases.A, sec, 1.1), 'beam_analysis:outsideBeam')
 };
 num_failed = num_failed + check_flags(analysis_checks);
+
+%% ========================================================================
+% v1.2: STRENGTH CHECK ON GENERAL BEAMS
+% =========================================================================
+xA  = beam_x_grid(cases.A, sec, 51);
+stA = strength_check(cases.A, beam_analysis(cases.A, sec, xA), allowables);
+stE = strength_check(cases.E, beam_analysis(cases.E, sec, xE), allowables);
+
+fprintf('------------------------------------------------------------------------------------------\n');
+fprintf(' v1.2 STRENGTH CHECK ON GENERAL BEAMS\n');
+fprintf('------------------------------------------------------------------------------------------\n');
+general_strength_benchmarks = {
+    'A  SS+UDL: min MS yield',   '-',     15.666667,     stA.yield.min_MS
+    'A  SS+UDL: load factor y',  '-',     16.666667,     stA.yield.load_factor_limit
+    'E  Overhang: min MS yield', '-',     7.3333333,     stE.yield.min_MS
+    'E  Overhang: min MS ult',   '-',     10.111111,     stE.ultimate.min_MS
+    'E  Overhang: x critical',   'm',     0.75,          stE.yield.x_critical
+};
+num_failed = num_failed + check_values(general_strength_benchmarks, relative_tolerance);
+
+fprintf('------------------------------------------------------------------------------------------\n');
+general_strength_checks = {
+    'A  Critical location is midspan',                   abs(stA.yield.x_critical - 0.5) < 1e-12
+    'General model has no single P: P_limit is NaN',     isnan(stA.yield.P_limit)
+    'v1.0 cantilever: load factor x P = P_limit',        abs(strength.yield.load_factor_limit * beam.P - strength.yield.P_limit) < 1e-9
+    'Overhang free tip (M = 0) is NO_DEMAND',            stE.yield.status(end) == "NO_DEMAND"
+};
+num_failed = num_failed + check_flags(general_strength_checks);
 
 %% ========================================================================
 % SUMMARY
