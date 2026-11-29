@@ -1,5 +1,7 @@
 %% main_cantilever.m
 % Cantilever beam analysis - point load at the free end.
+% Version 1.1: adds yield/ultimate margin of safety, stress diagnostics and
+% an optional load-ramp animation on top of the v1.0 bending analysis.
 %
 % EDUCATIONAL PRACTICE PROJECT ONLY.
 % This tool is NOT validated for real engineering design.
@@ -39,8 +41,24 @@ sensors.seed          = 1;   % fixed random seed so results are repeatable
 
 num_points = 201;            % number of points used to plot along the beam
 
+% v1.1 strength allowables and factors of safety.
+% *** PLACEHOLDER VALUES (generic structural steel), NOT design allowables ***
+% Override any field here, e.g.  allowables.FS_u = 1.40;
+allowables = default_allowables();   % sigma_y 250 MPa, sigma_u 400 MPa, FS_y 1.25, FS_u 1.50
+
+% v1.1 output options
+options.strength_plots = true;   % margin-of-safety / cross-section diagnostic figure
+options.sweep_points   = 150;    % number of loads in the margin-sensitivity sweep
+
+animation.enable       = false;        % true = play the load-ramp animation
+animation.export       = 'none';       % 'none', 'gif' or 'mp4'
+animation.filename     = 'load_ramp';  % saved in the current folder (git-ignored)
+animation.num_frames   = 60;
+animation.P_max_factor = 1.2;          % final load = 1.2 x ultimate limit load
+
 %% 2. Validate inputs (stops with an error message if anything is wrong)
 validate_inputs(beam, sensors);
+validate_allowables(allowables);
 
 %% 3. Cross-section properties
 section = section_properties(beam.b, beam.h);
@@ -111,14 +129,50 @@ end
 fprintf('\n(Diff [%%] is "n/a" where the analytical value is zero, to avoid\n');
 fprintf(' dividing by zero. The strain at the free end x = L is exactly zero.)\n\n');
 
-%% 8. Plots
+%% 8. Strength check: margin of safety (v1.1)
+%  MS = Allowable / (Applied * FS) - 1 = RF/FS - 1, using the outer-fiber
+%  stress MAGNITUDE at every x. MS >= 0 passes, MS < 0 fails.
+strength = strength_check(beam, analytical, allowables);
+
+fprintf('-------------------------------------------------------------\n');
+fprintf(' STRENGTH CHECK - MARGIN OF SAFETY (v1.1)\n');
+fprintf(' Allowables: %s\n', allowables.source);
+fprintf('-------------------------------------------------------------\n');
+fprintf('  %-9s %10s %6s %13s %10s %10s %9s %9s %11s\n', 'Check', 'Allow[MPa]', 'FS', ...
+        'Allow/FS[MPa]', 'RF', 'MS', 'Status', 'x_crit[m]', 'P_limit[N]');
+print_strength_row('Yield',    allowables.sigma_y, allowables.FS_y, strength.yield);
+print_strength_row('Ultimate', allowables.sigma_u, allowables.FS_u, strength.ultimate);
+fprintf('\n  Governing check: %s.  Overall: ', strength.governing);
+if strength.pass
+    fprintf('PASS (all MS >= 0)\n');
+else
+    fprintf('FAIL (at least one MS < 0)\n');
+end
+fprintf('  P_limit = load at which MS = 0 at the critical point (linear model).\n');
+fprintf('  The free end (x = L, M = 0) has no demand: MS is reported as n/a\n');
+fprintf('  (NO_DEMAND) rather than an infinite margin.\n\n');
+
+%% 9. Plots
 plot_results(analytical, at_sensors, simulated, sensors);
+
+if options.strength_plots
+    profile = section_stress_profile(analytical.moment(strength.x == strength.yield.x_critical), ...
+                                     section, beam.E);
+    P_sweep = linspace(0.01, 1.2, options.sweep_points) * strength.ultimate.P_limit;
+    sweep   = load_sweep(beam, section, allowables, P_sweep, x_plot);
+    plot_strength_diagnostics(beam, section, analytical, strength, profile, sweep, allowables);
+end
+
+%% 10. Optional load-ramp animation
+if animation.enable
+    animate_load_ramp(beam, section, allowables, x_plot, animation);
+end
 
 fprintf('Done. Run run_benchmarks.m to verify against hand calculations.\n');
 
 
 %% ---------------------------------------------------------------------
-% Local function (used only by this script). Local functions in scripts
+% Local functions (used only by this script). Local functions in scripts
 % must be placed at the end of the file.
 function print_comparison_row(x, predicted, measured)
     difference = measured - predicted;
@@ -128,4 +182,10 @@ function print_comparison_row(x, predicted, measured)
         percent_diff = 100 * difference / abs(predicted);
         fprintf('  %8.4f %12.5f %12.5f %12.5f %10.2f\n', x, predicted, measured, difference, percent_diff);
     end
+end
+
+function print_strength_row(name, allowable, FS, check)
+    fprintf('  %-9s %10.1f %6.2f %13.1f %10.3f %10.3f %9s %9.4f %11.1f\n', ...
+            name, allowable / 1e6, FS, allowable / FS / 1e6, check.RF_critical, ...
+            check.min_MS, check.status_critical, check.x_critical, check.P_limit);
 end

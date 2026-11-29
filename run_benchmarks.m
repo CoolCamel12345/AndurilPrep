@@ -41,6 +41,47 @@
 %                       = 100 * 0.0625 * 1.25 / 312500
 %                       = 7.8125 / 312500                     = 2.5e-5 m (downward)
 % -------------------------------------------------------------------------
+% v1.1 MARGIN OF SAFETY HAND CALCULATIONS
+% (placeholder allowables: sigma_y = 250 MPa, sigma_u = 400 MPa,
+%  FS_y = 1.25, FS_u = 1.50;  MS = Allow/(Applied*FS) - 1 = RF/FS - 1)
+% -------------------------------------------------------------------------
+% 9)  Yield at x = 0 (sigma = 4.8 MPa):
+%       RF_y = 250 / 4.8                                      = 52.083333
+%       MS_y = 52.083333 / 1.25 - 1 = 41.666667 - 1           = 40.666667
+%
+% 10) Ultimate at x = 0:
+%       RF_u = 400 / 4.8                                      = 83.333333
+%       MS_u = 83.333333 / 1.50 - 1 = 55.555556 - 1           = 54.555556
+%
+% 11) Exactly critical: applied = 200 MPa, allow = 250 MPa, FS = 1.25
+%       MS = 250 / (200 * 1.25) - 1 = 250/250 - 1             = 0  -> PASS
+%
+% 12) Just failing: applied = 210 MPa, allow = 250 MPa, FS = 1.25
+%       MS = 250 / (210 * 1.25) - 1 = 250/262.5 - 1           = -0.047619048 -> FAIL
+%
+% 13) Zero demand (free end, M = 0): MS = NaN, status NO_DEMAND (not +Inf)
+%
+% 14) Span-wise yield MS at x = L/2 (sigma = 2.4 MPa):
+%       MS_y = 250 / (2.4 * 1.25) - 1 = 250/3 - 1             = 82.333333
+%     Critical location is x = 0 (largest moment); yield governs because
+%     40.67 < 54.56.
+%
+% 15) Limit loads (stress is linear in P: sigma_max = 6*P*L/(b*h^2)):
+%       sigma per newton = 6*0.5/(0.025*0.05^2) = 3/6.25e-5   = 48000 Pa/N
+%       P at MS_y = 0:  250e6 / (1.25 * 48000) = 250e6/60000   = 4166.6667 N
+%       P at MS_u = 0:  400e6 / (1.50 * 48000) = 400e6/72000   = 5555.5556 N
+%     Check via MS:  P_limit = P*(1 + MS) = 100 * 41.666667   = 4166.6667 N
+%
+% 16) Load sweep at P = 5000 N (between the two limits):
+%       MS_y = 4166.6667/5000 - 1                             = -0.16666667 (FAIL)
+%       MS_u = 5555.5556/5000 - 1                             =  0.11111111 (PASS)
+%
+% 17) Cross-section at x = 0 (M = -50 N*m), sigma(y) = -M*y/I:
+%       y = +c = +0.025 m:  sigma = 50*0.025/2.6041667e-7    = +4.8e6 Pa (tension)
+%       y =  0 (neutral axis):                                 = 0
+%       y = -c:                                                = -4.8e6 Pa
+%       strain at y = +c: 4.8e6 / 200e9                        = 2.4e-5 (24 microstrain)
+% -------------------------------------------------------------------------
 
 clear; clc;
 
@@ -131,9 +172,142 @@ for k = 1:size(sign_checks, 1)
     fprintf('%-75s  %s\n', sign_checks{k, 1}, status);
 end
 
+%% ========================================================================
+% v1.1: MARGIN OF SAFETY MATH (hand calculations 9-13 above)
+% =========================================================================
+allowables = default_allowables();
+validate_allowables(allowables);
+
+ms_y = margin_of_safety(results.max_stress, allowables.sigma_y, allowables.FS_y);
+ms_u = margin_of_safety(results.max_stress, allowables.sigma_u, allowables.FS_u);
+ms_critical = margin_of_safety(200e6, 250e6, 1.25);
+ms_failing  = margin_of_safety(210e6, 250e6, 1.25);
+ms_mixed    = margin_of_safety([0, 1e-6, 4.8e6], 250e6, 1.25);  % zero, near-zero, real
+
+fprintf('==========================================================================================\n');
+fprintf(' v1.1 MARGIN OF SAFETY (placeholder allowables)\n');
+fprintf('------------------------------------------------------------------------------------------\n');
+fprintf('%-28s %-5s %15s %15s %12s  %s\n', 'Quantity', 'Unit', 'Hand calc', 'MATLAB', 'Rel. error', 'Result');
+fprintf('------------------------------------------------------------------------------------------\n');
+ms_benchmarks = {
+    'RF yield (x=0)',            '-',     52.083333,     ms_y.RF
+    'MS yield (x=0)',            '-',     40.666667,     ms_y.MS
+    'RF ultimate (x=0)',         '-',     83.333333,     ms_u.RF
+    'MS ultimate (x=0)',         '-',     54.555556,     ms_u.MS
+    'MS just failing (210 MPa)', '-',     -0.047619048,  ms_failing.MS
+};
+num_failed = num_failed + check_values(ms_benchmarks, relative_tolerance);
+
+fprintf('------------------------------------------------------------------------------------------\n');
+ms_checks = {
+    'Baseline yield check passes (MS >= 0)',              ms_y.pass && ms_y.status == "PASS"
+    'Exactly critical MS = 0 is PASS (boundary)',         ms_critical.MS == 0 && ms_critical.status == "PASS"
+    'MS < 0 is FAIL',                                     ~ms_failing.pass && ms_failing.status == "FAIL"
+    'Zero demand gives NaN MS, not +Inf',                 isnan(ms_mixed.MS(1)) && ~isinf(ms_mixed.MS(1))
+    'Zero demand flagged NO_DEMAND',                      ms_mixed.status(1) == "NO_DEMAND" && ms_mixed.no_demand(1)
+    'Near-zero demand (1e-6 Pa) flagged NO_DEMAND',       ms_mixed.status(2) == "NO_DEMAND" && isnan(ms_mixed.MS(2))
+    'Real demand in same array still computed',           ms_mixed.status(3) == "PASS" && abs(ms_mixed.MS(3) - 40.666667) < 1e-5
+    'Negative applied stress is rejected',                throws(@() margin_of_safety(-4.8e6, 250e6, 1.25), 'margin_of_safety:negativeApplied')
+    'Zero allowable is rejected',                         throws(@() margin_of_safety(4.8e6, 0, 1.25),      'margin_of_safety:nonPositiveAllowable')
+    'Negative allowable is rejected',                     throws(@() margin_of_safety(4.8e6, -250e6, 1.25), 'margin_of_safety:nonPositiveAllowable')
+    'Zero factor of safety is rejected',                  throws(@() margin_of_safety(4.8e6, 250e6, 0),     'margin_of_safety:nonPositiveFS')
+    'Negative factor of safety is rejected',              throws(@() margin_of_safety(4.8e6, 250e6, -1.5),  'margin_of_safety:nonPositiveFS')
+    'validate_allowables: sigma_u < sigma_y rejected',    throws(@() validate_allowables(setfield(allowables, 'sigma_u', 200e6)), 'validate_allowables:ultimateBelowYield')
+    'validate_allowables: FS_y <= 0 rejected',            throws(@() validate_allowables(setfield(allowables, 'FS_y', 0)),        'validate_allowables:nonPositive')
+};
+num_failed = num_failed + check_flags(ms_checks);
+
+%% ========================================================================
+% v1.1: SPAN-WISE STRENGTH, LIMIT LOADS, LOAD SWEEP, SECTION PROFILE (14-17)
+% =========================================================================
+strength = strength_check(beam, results, allowables);         % x = [0, L/2, L]
+sweep    = load_sweep(beam, section, allowables, [100, 5000, 4166.6666666667], [0, beam.L/2, beam.L]);
+profile  = section_stress_profile(results.moment(1), section, beam.E, 3);  % y = [-c, 0, +c]
+
+fprintf('------------------------------------------------------------------------------------------\n');
+fprintf(' v1.1 SPAN-WISE STRENGTH, LIMIT LOADS AND CROSS-SECTION PROFILE\n');
+fprintf('------------------------------------------------------------------------------------------\n');
+span_benchmarks = {
+    'MS yield (x=L/2)',          '-',     82.333333,     strength.yield.MS(2)
+    'Min MS yield along beam',   '-',     40.666667,     strength.yield.min_MS
+    'P limit yield (MS_y=0)',    'N',     4166.6667,     strength.yield.P_limit
+    'P limit ultimate (MS_u=0)', 'N',     5555.5556,     strength.ultimate.P_limit
+    'Sweep MS_y at 5000 N',      '-',     -0.16666667,   sweep.MS_yield(2)
+    'Sweep MS_u at 5000 N',      '-',     0.11111111,    sweep.MS_ultimate(2)
+    'Section sigma at y=+c',     'Pa',    4.8e6,         profile.sigma(3)
+    'Section sigma at y=-c',     'Pa',    -4.8e6,        profile.sigma(1)
+    'Section strain at y=+c',    'm/m',   2.4e-5,        profile.strain(3)
+};
+num_failed = num_failed + check_values(span_benchmarks, relative_tolerance);
+
+fprintf('------------------------------------------------------------------------------------------\n');
+span_checks = {
+    'Critical location is the fixed end (x = 0)',        strength.yield.x_critical == 0 && strength.ultimate.x_critical == 0
+    'Free end (M = 0) is NO_DEMAND in both checks',      strength.yield.status(3) == "NO_DEMAND" && strength.ultimate.status(3) == "NO_DEMAND"
+    'Yield governs for the placeholder allowables',      strength.governing == "yield"
+    'Baseline (100 N) passes overall',                   strength.pass
+    'Sweep: MS_y = 0 at the yield limit load',           abs(sweep.MS_yield(3)) < 1e-9
+    'Sweep: 5000 N fails yield but passes ultimate',     sweep.MS_yield(2) < 0 && sweep.MS_ultimate(2) >= 0
+    'Neutral axis (y = 0) has zero stress',              profile.sigma(2) == 0
+    'Top fiber tension / bottom compression (hogging)',  profile.sigma(3) > 0 && profile.sigma(1) < 0
+    'Profile outer fiber matches v1.0 stress_top',       abs(profile.sigma(3) - results.stress_top(1)) < 1e-6
+    'Zero or negative load rejected by load_sweep',      throws(@() load_sweep(beam, section, allowables, [0 100], 0), 'load_sweep:invalidLoads')
+};
+num_failed = num_failed + check_flags(span_checks);
+
+%% ========================================================================
+% SUMMARY
+% =========================================================================
 fprintf('==========================================================================================\n');
 if num_failed == 0
     fprintf('ALL BENCHMARKS PASSED (relative tolerance = %.0e)\n', relative_tolerance);
 else
     fprintf('%d BENCHMARK(S) FAILED - check the calculations before using the results.\n', num_failed);
+end
+
+
+%% ---------------------------------------------------------------------
+% Local functions (used only by this script). Local functions in scripts
+% must be placed at the end of the file.
+
+function num_failed = check_values(table, relative_tolerance)
+% Print one row per {name, units, hand value, MATLAB value}; return # of FAILs.
+    num_failed = 0;
+    for k = 1:size(table, 1)
+        expected = table{k, 3};
+        computed = table{k, 4};
+        relative_error = abs(computed - expected) / abs(expected);
+        if relative_error <= relative_tolerance
+            status = 'PASS';
+        else
+            status = 'FAIL';
+            num_failed = num_failed + 1;
+        end
+        fprintf('%-28s %-5s %15.6e %15.6e %12.2e  %s\n', ...
+                table{k, 1}, table{k, 2}, expected, computed, relative_error, status);
+    end
+end
+
+function num_failed = check_flags(table)
+% Print one row per {description, logical result}; return # of FAILs.
+    num_failed = 0;
+    for k = 1:size(table, 1)
+        if table{k, 2}
+            status = 'PASS';
+        else
+            status = 'FAIL';
+            num_failed = num_failed + 1;
+        end
+        fprintf('%-75s  %s\n', table{k, 1}, status);
+    end
+end
+
+function tf = throws(fn, expected_id)
+% True if calling fn() raises an error with the expected identifier.
+    tf = false;
+    try
+        fn();
+    catch err
+        tf = strcmp(err.identifier, expected_id);
+    end
 end
