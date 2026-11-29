@@ -60,6 +60,27 @@
 %       MS = 250 / (210 * 1.25) - 1 = 250/262.5 - 1           = -0.047619048 -> FAIL
 %
 % 13) Zero demand (free end, M = 0): MS = NaN, status NO_DEMAND (not +Inf)
+%
+% 14) Span-wise yield MS at x = L/2 (sigma = 2.4 MPa):
+%       MS_y = 250 / (2.4 * 1.25) - 1 = 250/3 - 1             = 82.333333
+%     Critical location is x = 0 (largest moment); yield governs because
+%     40.67 < 54.56.
+%
+% 15) Limit loads (stress is linear in P: sigma_max = 6*P*L/(b*h^2)):
+%       sigma per newton = 6*0.5/(0.025*0.05^2) = 3/6.25e-5   = 48000 Pa/N
+%       P at MS_y = 0:  250e6 / (1.25 * 48000) = 250e6/60000   = 4166.6667 N
+%       P at MS_u = 0:  400e6 / (1.50 * 48000) = 400e6/72000   = 5555.5556 N
+%     Check via MS:  P_limit = P*(1 + MS) = 100 * 41.666667   = 4166.6667 N
+%
+% 16) Load sweep at P = 5000 N (between the two limits):
+%       MS_y = 4166.6667/5000 - 1                             = -0.16666667 (FAIL)
+%       MS_u = 5555.5556/5000 - 1                             =  0.11111111 (PASS)
+%
+% 17) Cross-section at x = 0 (M = -50 N*m), sigma(y) = -M*y/I:
+%       y = +c = +0.025 m:  sigma = 50*0.025/2.6041667e-7    = +4.8e6 Pa (tension)
+%       y =  0 (neutral axis):                                 = 0
+%       y = -c:                                                = -4.8e6 Pa
+%       strain at y = +c: 4.8e6 / 200e9                        = 2.4e-5 (24 microstrain)
 % -------------------------------------------------------------------------
 
 clear; clc;
@@ -195,6 +216,44 @@ ms_checks = {
     'validate_allowables: FS_y <= 0 rejected',            throws(@() validate_allowables(setfield(allowables, 'FS_y', 0)),        'validate_allowables:nonPositive')
 };
 num_failed = num_failed + check_flags(ms_checks);
+
+%% ========================================================================
+% v1.1: SPAN-WISE STRENGTH, LIMIT LOADS, LOAD SWEEP, SECTION PROFILE (14-17)
+% =========================================================================
+strength = strength_check(beam, results, allowables);         % x = [0, L/2, L]
+sweep    = load_sweep(beam, section, allowables, [100, 5000, 4166.6666666667], [0, beam.L/2, beam.L]);
+profile  = section_stress_profile(results.moment(1), section, beam.E, 3);  % y = [-c, 0, +c]
+
+fprintf('------------------------------------------------------------------------------------------\n');
+fprintf(' v1.1 SPAN-WISE STRENGTH, LIMIT LOADS AND CROSS-SECTION PROFILE\n');
+fprintf('------------------------------------------------------------------------------------------\n');
+span_benchmarks = {
+    'MS yield (x=L/2)',          '-',     82.333333,     strength.yield.MS(2)
+    'Min MS yield along beam',   '-',     40.666667,     strength.yield.min_MS
+    'P limit yield (MS_y=0)',    'N',     4166.6667,     strength.yield.P_limit
+    'P limit ultimate (MS_u=0)', 'N',     5555.5556,     strength.ultimate.P_limit
+    'Sweep MS_y at 5000 N',      '-',     -0.16666667,   sweep.MS_yield(2)
+    'Sweep MS_u at 5000 N',      '-',     0.11111111,    sweep.MS_ultimate(2)
+    'Section sigma at y=+c',     'Pa',    4.8e6,         profile.sigma(3)
+    'Section sigma at y=-c',     'Pa',    -4.8e6,        profile.sigma(1)
+    'Section strain at y=+c',    'm/m',   2.4e-5,        profile.strain(3)
+};
+num_failed = num_failed + check_values(span_benchmarks, relative_tolerance);
+
+fprintf('------------------------------------------------------------------------------------------\n');
+span_checks = {
+    'Critical location is the fixed end (x = 0)',        strength.yield.x_critical == 0 && strength.ultimate.x_critical == 0
+    'Free end (M = 0) is NO_DEMAND in both checks',      strength.yield.status(3) == "NO_DEMAND" && strength.ultimate.status(3) == "NO_DEMAND"
+    'Yield governs for the placeholder allowables',      strength.governing == "yield"
+    'Baseline (100 N) passes overall',                   strength.pass
+    'Sweep: MS_y = 0 at the yield limit load',           abs(sweep.MS_yield(3)) < 1e-9
+    'Sweep: 5000 N fails yield but passes ultimate',     sweep.MS_yield(2) < 0 && sweep.MS_ultimate(2) >= 0
+    'Neutral axis (y = 0) has zero stress',              profile.sigma(2) == 0
+    'Top fiber tension / bottom compression (hogging)',  profile.sigma(3) > 0 && profile.sigma(1) < 0
+    'Profile outer fiber matches v1.0 stress_top',       abs(profile.sigma(3) - results.stress_top(1)) < 1e-6
+    'Zero or negative load rejected by load_sweep',      throws(@() load_sweep(beam, section, allowables, [0 100], 0), 'load_sweep:invalidLoads')
+};
+num_failed = num_failed + check_flags(span_checks);
 
 %% ========================================================================
 % SUMMARY
