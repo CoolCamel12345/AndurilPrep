@@ -82,6 +82,26 @@
 %       y = -c:                                                = -4.8e6 Pa
 %       strain at y = +c: 4.8e6 / 200e9                        = 2.4e-5 (24 microstrain)
 % -------------------------------------------------------------------------
+% v1.2 GENERAL SUPPORTS AND LOADS - REACTIONS (same section, E = 200 GPa)
+% Loads positive DOWNWARD, reactions positive UPWARD, couples CCW positive.
+% -------------------------------------------------------------------------
+% A) Simply supported, L = 1 m, full UDL w = 1000 N/m:
+%       W = 1000 N at x = 0.5;  R_a = R_b = W/2               = 500 N
+% B) Simply supported, L = 1 m, P = 1000 N at x = 0.5:     R_a = R_b = 500 N
+% C) Simply supported, L = 1 m, P = 1000 N at x = 0.25:
+%       R_b = P*a/L = 1000*0.25/1 = 250 N;  R_a = 1000 - 250  = 750 N
+% D) Cantilever, L = 0.5 m, full UDL w = 1000 N/m:
+%       R = w*L = 500 N;  M_A = W*x_bar = 500*0.25            = 125 N*m (CCW)
+% E) Overhang: pin at 0, roller at 0.75, L = 1 m, P = 1000 N at x = 1.0:
+%       sum M about pin: R_b*0.75 = 1000*1.0  -> R_b          = 1333.3333 N
+%       R_a = 1000 - 1333.3333                                 = -333.3333 N
+%       (negative: the pin must pull DOWN to stop the beam lifting off)
+% F) Simply supported, L = 1 m, CCW couple C = 100 N*m at x = 0.5:
+%       R_b = -C/L = -100 N (down);  R_a = +100 N (up)
+%       (the reactions form a clockwise couple that balances C)
+% H) Simply supported, L = 1 m, UDL w = 1000 N/m on 0 <= x <= 0.5:
+%       W = 500 N at x = 0.25;  R_b = 500*0.25/1 = 125 N;  R_a = 375 N
+% -------------------------------------------------------------------------
 
 clear; clc;
 
@@ -256,6 +276,74 @@ span_checks = {
 num_failed = num_failed + check_flags(span_checks);
 
 %% ========================================================================
+% v1.2: GENERAL SUPPORTS AND LOADS - REACTIONS AND EQUILIBRIUM (A-H above)
+% =========================================================================
+ss  = struct('type', 'pin_roller', 'x', [0 1]);     % simply supported, L = 1 m
+cases.A = beam_model(1.0, 200e9, 0.025, 0.05, ss, distributed_load(1000, 0, 1));
+cases.B = beam_model(1.0, 200e9, 0.025, 0.05, ss, point_load(1000, 0.5));
+cases.C = beam_model(1.0, 200e9, 0.025, 0.05, ss, point_load(1000, 0.25));
+cases.D = beam_model(0.5, 200e9, 0.025, 0.05, struct('type', 'cantilever'), distributed_load(1000, 0, 0.5));
+cases.E = beam_model(1.0, 200e9, 0.025, 0.05, struct('type', 'pin_roller', 'x', [0 0.75]), point_load(1000, 1.0));
+cases.F = beam_model(1.0, 200e9, 0.025, 0.05, ss, applied_moment(100, 0.5));
+cases.H = beam_model(1.0, 200e9, 0.025, 0.05, ss, distributed_load(1000, 0, 0.5));
+case_names = fieldnames(cases);
+
+reac = struct();
+for k = 1:numel(case_names)
+    validate_beam_model(cases.(case_names{k}));
+    reac.(case_names{k}) = beam_reactions(cases.(case_names{k}));
+end
+
+fprintf('==========================================================================================\n');
+fprintf(' v1.2 GENERAL SUPPORTS AND LOADS - REACTIONS (hand calcs A-H)\n');
+fprintf('------------------------------------------------------------------------------------------\n');
+fprintf('%-28s %-5s %15s %15s %12s  %s\n', 'Quantity', 'Unit', 'Hand calc', 'MATLAB', 'Rel. error', 'Result');
+fprintf('------------------------------------------------------------------------------------------\n');
+reaction_benchmarks = {
+    'A  SS+UDL: R_a',            'N',     500,           reac.A.force(1)
+    'A  SS+UDL: R_b',            'N',     500,           reac.A.force(2)
+    'B  SS+center P: R_a',       'N',     500,           reac.B.force(1)
+    'C  SS+P at L/4: R_a',       'N',     750,           reac.C.force(1)
+    'C  SS+P at L/4: R_b',       'N',     250,           reac.C.force(2)
+    'D  Cant+UDL: R',            'N',     500,           reac.D.force(1)
+    'D  Cant+UDL: M_A',          'N*m',   125,           reac.D.moment
+    'E  Overhang: R_a',          'N',     -333.33333,    reac.E.force(1)
+    'E  Overhang: R_b',          'N',     1333.3333,     reac.E.force(2)
+    'F  SS+couple: R_a',         'N',     100,           reac.F.force(1)
+    'F  SS+couple: R_b',         'N',     -100,          reac.F.force(2)
+    'H  SS+half UDL: R_a',       'N',     375,           reac.H.force(1)
+    'H  SS+half UDL: R_b',       'N',     125,           reac.H.force(2)
+};
+num_failed = num_failed + check_values(reaction_benchmarks, relative_tolerance);
+
+% Independent equilibrium check: sum Fy and sum M about x = 0 must vanish
+% for every case (computed here from the loads directly, not from
+% beam_reactions' formulas).
+fprintf('------------------------------------------------------------------------------------------\n');
+equilibrium_checks = cell(numel(case_names), 2);
+for k = 1:numel(case_names)
+    [sum_Fy, sum_M] = equilibrium_residual(cases.(case_names{k}), reac.(case_names{k}));
+    scale = 1000;   % N or N*m: every case has loads of order 1 kN
+    equilibrium_checks(k, :) = {sprintf('%s  Equilibrium: sum Fy = 0 and sum M = 0', case_names{k}), ...
+                                abs(sum_Fy) < 1e-9 * scale && abs(sum_M) < 1e-9 * scale};
+end
+num_failed = num_failed + check_flags(equilibrium_checks);
+
+fprintf('------------------------------------------------------------------------------------------\n');
+m_ok = cases.A;
+model_checks = {
+    'Overhang pin reaction is negative (pulls down)',     reac.E.force(1) < 0
+    'Pure couple: reactions sum to zero force',           abs(sum(reac.F.force)) < 1e-9
+    'Support off the beam is rejected',                   throws(@() validate_beam_model(setfield(m_ok, 'supports', struct('type', 'pin_roller', 'x', [0 1.2]))), 'validate_beam_model:supportOffBeam')
+    'Pin and roller at the same point rejected',          throws(@() validate_beam_model(setfield(m_ok, 'supports', struct('type', 'pin_roller', 'x', [0.5 0.5]))), 'validate_beam_model:unstableSupports')
+    'Unknown support type is rejected',                   throws(@() validate_beam_model(setfield(m_ok, 'supports', struct('type', 'fixed_fixed'))), 'validate_beam_model:invalidSupport')
+    'Load off the beam is rejected',                      throws(@() validate_beam_model(setfield(m_ok, 'loads', point_load(100, 1.5))), 'validate_beam_model:loadOffBeam')
+    'UDL with x_start >= x_end is rejected',              throws(@() validate_beam_model(setfield(m_ok, 'loads', distributed_load(100, 0.6, 0.4))), 'validate_beam_model:invalidLoad')
+    'Empty load list is rejected',                        throws(@() validate_beam_model(setfield(m_ok, 'loads', struct([]))), 'validate_beam_model:noLoads')
+};
+num_failed = num_failed + check_flags(model_checks);
+
+%% ========================================================================
 % SUMMARY
 % =========================================================================
 fprintf('==========================================================================================\n');
@@ -309,5 +397,26 @@ function tf = throws(fn, expected_id)
         fn();
     catch err
         tf = strcmp(err.identifier, expected_id);
+    end
+end
+
+function [sum_Fy, sum_M] = equilibrium_residual(model, reactions)
+% Net vertical force (up positive) and net moment about x = 0 (CCW positive)
+% of all loads plus reactions. Both must be zero for a body in equilibrium.
+    sum_Fy = sum(reactions.force);
+    sum_M  = sum(reactions.force .* reactions.x) + reactions.moment;
+    for k = 1:numel(model.loads)
+        ld = model.loads(k);
+        switch ld.type
+            case 'point'
+                sum_Fy = sum_Fy - ld.value;
+                sum_M  = sum_M  - ld.value * ld.x1;     % downward force -> CW about 0
+            case 'udl'
+                W = ld.value * (ld.x2 - ld.x1);
+                sum_Fy = sum_Fy - W;
+                sum_M  = sum_M  - W * (ld.x1 + ld.x2) / 2;
+            case 'moment'
+                sum_M  = sum_M  + ld.value;
+        end
     end
 end
