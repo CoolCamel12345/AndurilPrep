@@ -548,23 +548,3 @@ function tf = throws(fn, expected_id)
     end
 end
 
-function [sum_Fy, sum_M] = equilibrium_residual(model, reactions)
-% Net vertical force (up positive) and net moment about x = 0 (CCW positive)
-% of all loads plus reactions. Both must be zero for a body in equilibrium.
-    sum_Fy = sum(reactions.force);
-    sum_M  = sum(reactions.force .* reactions.x) + reactions.moment;
-    for k = 1:numel(model.loads)
-        ld = model.loads(k);
-        switch ld.type
-            case 'point'
-                sum_Fy = sum_Fy - ld.value;
-                sum_M  = sum_M  - ld.value * ld.x1;     % downward force -> CW about 0
-            case 'udl'
-                W = ld.value * (ld.x2 - ld.x1);
-                sum_Fy = sum_Fy - W;
-                sum_M  = sum_M  - W * (ld.x1 + ld.x2) / 2;
-            case 'moment'
-                sum_M  = sum_M  + ld.value;
-        end
-    end
-end
