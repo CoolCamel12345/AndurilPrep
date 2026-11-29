@@ -1,4 +1,4 @@
-# BeamAnalysisTool: Cantilever Beam (Version 1.1)
+# BeamAnalysisTool: Beam Analysis (Version 1.2)
 
 > **Educational practice project only.** This tool is **not** validated for
 > real engineering design. All "measurement" data is **synthetic**:
@@ -6,12 +6,21 @@
 > test data. The strength allowables and factors of safety are
 > **placeholders**, not design values.
 
-Version 1.1 adds a **margin of safety (MS) check** for yield and ultimate
-strength, cross-section stress diagnostics, a load-sensitivity sweep and an
-optional load-ramp animation on top of the Version 1.0 bending analysis.
-Version 1.0 behavior and benchmarks are unchanged.
+- **Version 1.0:** a cantilever with a tip load: reactions, V, M, stress,
+  strain and deflection, plus synthetic sensor data and hand-calc benchmarks.
+- **Version 1.1:** a **margin of safety (MS) check** for yield and ultimate
+  strength, cross-section stress diagnostics, a load-sensitivity sweep and an
+  optional load-ramp animation.
+- **Version 1.2:** **general statically determinate beams**. Supports can be
+  a cantilever, simply supported or overhanging. Loads can be any mix of point
+  loads, full or partial uniform distributed loads, and applied couples. The
+  solver uses singularity (Macaulay) functions plus superposition, and the MS
+  check works on every case.
 
-## Model
+Earlier behavior and benchmarks are unchanged. `main_cantilever.m` still runs
+the v1.0/v1.1 cantilever, and `main_beam.m` is the general entry point.
+
+## Model (v1.0 / v1.1 cantilever, `main_cantilever.m`)
 
 | Item | Value |
 |---|---|
@@ -59,7 +68,16 @@ The same allowable is assumed in tension and compression.
 | `load_sweep.m` | *v1.1* Re-runs analysis + strength check over a range of loads |
 | `plot_strength_diagnostics.m` | *v1.1* MS / stress / cross-section diagnostic figure |
 | `animate_load_ramp.m` | *v1.1* Optional load-ramp animation with GIF / MP4 export |
-| `run_benchmarks.m` | Compares MATLAB results with hand-calculated values (v1.0 regression + v1.1) |
+| `main_beam.m` | *v1.2* General entry point with named example cases |
+| `beam_model.m` | *v1.2* Collects L, E, b, h, supports and loads into one model |
+| `point_load.m`, `distributed_load.m`, `applied_moment.m` | *v1.2* Load constructors |
+| `validate_beam_model.m` | *v1.2* Errors on off-beam supports/loads, coincident pin and roller (mechanism), bad UDL ranges |
+| `beam_reactions.m` | *v1.2* Reactions from ΣF = 0 and ΣM = 0, load by load |
+| `equilibrium_residual.m` | *v1.2* Independent ΣF / ΣM check of the reactions |
+| `beam_analysis.m` | *v1.2* Macaulay + superposition solver: V, M, slope, deflection, stress, strain |
+| `beam_x_grid.m` | *v1.2* Evaluation points including every jump, V = 0 and v′ = 0 point |
+| `plot_beam_results.m` | *v1.2* Loading diagram, V/M/v diagrams, MS along span, section stress |
+| `run_benchmarks.m` | Compares MATLAB results with hand-calculated values (v1.0 regression + v1.1 + v1.2) |
 
 ## How to run
 
@@ -76,12 +94,34 @@ The same allowable is assumed in tension and compression.
    run_benchmarks
    ```
    Every line should say `PASS`.
-4. Run the main analysis:
+4. Run an analysis:
    ```matlab
-   main_cantilever
+   main_beam          % v1.2: general supports and loads
+   main_cantilever    % v1.0/v1.1: cantilever tip load, sensors, animation
    ```
 
-To try other inputs, edit section 1 of `main_cantilever.m`.
+### Choosing a v1.2 case
+
+In section 1 of `main_beam.m`, set `case_name` to one of:
+
+| `case_name` | Model |
+|---|---|
+| `'simply_supported_udl'` | L = 1 m, w = 1000 N/m over the full span |
+| `'simply_supported_point'` | L = 1 m, P = 1000 N at L/4 |
+| `'overhang'` (default) | Pin at 0.2 m, roller at 1.0 m, L = 1.2 m: UDL 2000 N/m + 1500 N tip load + 200 N·m clockwise couple |
+| `'cantilever_udl'` | L = 0.5 m, w = 1000 N/m over the full span |
+| `'couple'` | Simply supported, 100 N·m counterclockwise couple at midspan |
+| `'v10_cantilever'` | The v1.0 case through the new solver (cross-check) |
+| `'custom'` | Edit `example_case()` at the bottom of `main_beam.m` |
+
+A model is built like this:
+```matlab
+model = beam_model(L, E, b, h, ...
+                   struct('type', 'pin_roller', 'x', [a b]), ...   % or struct('type', 'cantilever')
+                   [point_load(P, x), distributed_load(w, x1, x2), applied_moment(C, x)]);
+```
+
+To try other cantilever inputs, edit section 1 of `main_cantilever.m`.
 
 ### Plot and animation options
 
@@ -158,6 +198,69 @@ from the neutral axis, and Hooke's law gives the stress:
   | Yield limit load | 250 MPa / (1.25 × 48,000) | 4166.7 N |
   | Ultimate limit load | 400 MPa / (1.50 × 48,000) | 5555.6 N |
 
+### General beams: Macaulay functions and superposition (v1.2)
+
+**Reactions.** Each load is replaced by its static resultant: P at x; or
+W = w·(x₂ − x₁) at the middle of a UDL; or a couple C with no net force.
+
+| Support | Unknowns | Equations |
+|---|---|---|
+| Cantilever (fixed at 0) | R, M_A | R = ΣW,   M_A = ΣW·x̄ − ΣC |
+| Pin at a, roller at b | R_a, R_b | R_b = [ΣW·(x̄ − a) − ΣC]/(b − a),   R_a = ΣW − R_b |
+
+**Moment.** The singularity (Macaulay) bracket is ⟨x − a⟩ⁿ = (x − a)ⁿ for
+x ≥ a, and 0 for x < a. Taking the free body to the left of a cut at x
+(sagging positive):
+
+| Load | Term in M(x) |
+|---|---|
+| Upward force F at a (reactions) | +F·⟨x − a⟩¹ |
+| Downward point load P at a | −P·⟨x − a⟩¹ |
+| Downward UDL w from a to b | −(w/2)·⟨x − a⟩² + (w/2)·⟨x − b⟩² |
+| CCW couple C at a (and fixed-end moment M_A at 0) | −C·⟨x − a⟩⁰ |
+
+**Shear and deflection.** From first principles:
+
+    V(x) = dM/dx
+    E·I·v″ = M(x)                            (Euler–Bernoulli)
+    E·I·v′ = ∫M dx + C₁
+    E·I·v  = ∬M dx dx + C₁·x + C₂
+
+The support conditions give C₁ and C₂: v(0) = v′(0) = 0 for a cantilever,
+or v(a) = v(b) = 0 for a pin and roller.
+
+**Superposition.** Each load, with its own share of the reactions, is solved
+separately and the results are summed. This is valid because the model is
+linear elastic with small deflections. `main_beam` prints each load's
+contribution at the critical section.
+
+**Critical points.** |M| is a local maximum where V = 0, and |v| is a local
+maximum where v′ = 0. `beam_x_grid` adds these points exactly: V is linear
+between key points, so its zero is found by linear interpolation, and v′ = 0
+is found with `fzero`. It also adds a point just left of every jump, so plots
+show jumps as vertical lines. The reported maxima are therefore exact rather
+than limited by grid spacing.
+
+**Values at x = L.** A load or couple acting exactly at the free end is
+applied to the end face. The value reported at x = L is the one just inside
+the beam, e.g. V(L) = P for a tip load.
+
+**Handbook checks** (EI = 52,083.33 N·m², σ = 96,000·M for this section):
+
+| Case | Hand calculation | Result |
+|---|---|---|
+| Simply supported, full UDL, L = 1 m, w = 1 kN/m | wL²/8;  5wL⁴/(384EI) | 125 N·m;  0.250 mm |
+| Simply supported, center P = 1 kN | PL/4;  PL³/(48EI) | 250 N·m;  0.400 mm |
+| Simply supported, P at L/4 | Pab/L;  Pa²b²/(3EIL) | 187.5 N·m;  0.225 mm |
+| Cantilever, full UDL, L = 0.5 m | wL²/2;  wL⁴/(8EI) | 125 N·m;  0.150 mm |
+| Overhang (span 0.75 + overhang 0.25), P at tip | R_a = −333.3 N;  −Pa;  Pa²(l + a)/(3EI) | −250 N·m;  0.400 mm |
+| Simply supported, 100 N·m couple at L/2 | M jumps ±50 N·m;  v(L/2) = 0 | antisymmetric |
+| Simply supported, UDL on left half | V = 0 at x = 0.375 m | M_max = 70.3125 N·m |
+
+**Limit load factor.** For a general load set, `strength_check` reports
+λ = 1 + MS_min: the factor on *every* load at which the critical point
+reaches MS = 0. For the v1.0 cantilever, P_limit = λ·P.
+
 ### MS sign conventions and edge cases
 
 - `margin_of_safety` takes **non-negative stress magnitudes**. The caller passes
@@ -169,8 +272,10 @@ from the neutral axis, and Hooke's law gives the stress:
   minimum MS, and is drawn as a gap in plots.
 - **Allowables and factors of safety must be > 0.** Zero or negative values
   are errors. σ_u < σ_y is an error. FS < 1 and FS_u < FS_y are warnings.
-- Beam inputs are still validated by `validate_inputs`: P must be > 0, so a
-  zero or negative load never reaches the MS check.
+- In the v1.0 cantilever, `validate_inputs` requires P > 0. In v1.2, loads
+  may be negative (upward) or cancel out. That is safe because the MS check
+  always works on stress *magnitudes*, and any point with zero moment is
+  `NO_DEMAND`.
 
 ## Sign conventions
 
@@ -181,6 +286,12 @@ from the neutral axis, and Hooke's law gives the stress:
   (negative) moment: the top fiber is in tension and the bottom fiber is in compression.
 - Stress and strain are positive in tension.
 - Margin-of-safety inputs are positive **magnitudes** (see above).
+- *v1.2:* loads are positive **downward** (negative = upward). Reactions are
+  positive **upward**, so a negative reaction is a hold-down. Applied couples
+  are positive **counterclockwise** (right-hand rule: x right, y up, z out of
+  the page).
+- *v1.2:* V = dM/dx. At a point load, V jumps by −P. At a counterclockwise
+  couple C, M jumps by −C.
 
 ## How to read the output
 
@@ -224,7 +335,7 @@ The beam turns orange when yield MS < 0 and red when ultimate MS < 0.
 **Benchmarks** compare MATLAB results with hand calculations that are typed
 directly into `run_benchmarks.m`, worked out in its header. The expected
 values are not computed by the project's own functions. The tolerance is a
-relative error of 1 × 10⁻⁶. There are 53 checks:
+relative error of 1 × 10⁻⁶. There are 122 checks:
 
 - **v1.0 regression (15):** section properties, reactions, moment, stress,
   deflection and physics sign checks, unchanged from Version 1.0.
@@ -234,10 +345,26 @@ relative error of 1 × 10⁻⁶. There are 53 checks:
 - **Span, limit loads, sweep and cross-section (19):** MS at L/2, critical
   location, limit loads, sweep margins at 5000 N, neutral-axis and
   outer-fiber stress/strain.
+- **v1.2 reactions and model checks (28):** hand-calculated reactions for
+  seven support/load cases, an independent ΣF = ΣM = 0 check for each, and
+  rejection of invalid supports and loads.
+- **v1.2 solver (32):** handbook M, slope and deflection; jumps in V and M;
+  the zero-shear location; superposition (A + B = A + B); boundary
+  conditions; and a **regression** showing the new solver reproduces the
+  v1.0 cantilever point for point.
+- **v1.2 strength (9):** margins and the load factor on a simply supported
+  beam; an overhang whose critical section is over the roller, not under
+  the load.
 
-## Limitations (Version 1.1)
+## Limitations (Version 1.2)
 
-- Cantilever with a single tip load only.
+- Statically determinate supports only (cantilever fixed at x = 0, or a pin
+  and a roller). Indeterminate beams, such as a propped cantilever or
+  fixed-fixed beam, are left for the v1.4 finite-element solver.
+- Uniform distributed loads only; no linearly varying (triangular) loads yet.
+- Solid rectangular section only (v1.3 adds a section library).
+- Simulated sensor data and the load-ramp animation are available for the
+  v1.0 cantilever only (`main_cantilever.m`).
 - Bending only: no axial load, torsion, transverse shear stress or buckling yet.
 - **Linear elastic only.** Once the actual (unfactored) stress exceeds σ_y,
   real steel yields and these results are no longer physically valid. The
@@ -257,8 +384,8 @@ relative error of 1 × 10⁻⁶. There are 53 checks:
 | Version | Scope |
 |---|---|
 | v1.0 | Cantilever, tip load, bending: reactions, V, M, σ, ε, deflection, synthetic test data, benchmarks |
-| **v1.1** | **Margin of safety (yield and ultimate), cross-section diagnostics, load sweep, optional animation** |
-| v1.2 | More supports (simply supported, overhangs), distributed loads, superposition |
+| v1.1 | Margin of safety (yield and ultimate), cross-section diagnostics, load sweep, optional animation |
+| **v1.2** | **Simply supported and overhanging beams, distributed loads and couples, Macaulay + superposition solver** |
 | v1.3 | Cross-section library (I-beam, tube, channel): A, centroid, I, c (top/bottom), first moment Q, shear flow |
 | v1.4 | 1D/2D finite-element beam solver, verified against the closed-form results |
 | v1.5 | Column buckling: Euler and Johnson parabola, selected by slenderness ratio L/r |
