@@ -102,6 +102,37 @@
 % H) Simply supported, L = 1 m, UDL w = 1000 N/m on 0 <= x <= 0.5:
 %       W = 500 N at x = 0.25;  R_b = 500*0.25/1 = 125 N;  R_a = 375 N
 % -------------------------------------------------------------------------
+% v1.2 MOMENT, SLOPE AND DEFLECTION (handbook formulas, EI = 52083.333 N*m^2,
+% c/I = 0.025/2.6041667e-7 = 96000 1/m^3 so sigma = 96000 * M)
+% -------------------------------------------------------------------------
+% A) SS + UDL:   M(L/2) = w*L^2/8 = 1000/8                    = 125 N*m
+%                sigma  = 96000 * 125                          = 12.0e6 Pa
+%                v(L/2) = 5*w*L^4/(384*E*I) = 5000/20.0e6      = 2.5e-4 m (down)
+%                slope at x = 0: w*L^3/(24*E*I) = 1000/1.25e6  = 8.0e-4 rad (down)
+% B) SS + center P: M(L/2) = P*L/4 = 1000/4                    = 250 N*m
+%                v(L/2) = P*L^3/(48*E*I) = 1000/2.5e6          = 4.0e-4 m (down)
+%                V jumps from +500 N to -500 N at x = L/2 (jump = -P)
+% C) SS + P at a = 0.25 (b = 0.75):  M = P*a*b/L = 1000*0.25*0.75 = 187.5 N*m
+%                v under load = P*a^2*b^2/(3*E*I*L)
+%                             = 1000*0.0625*0.5625/156250      = 2.25e-4 m (down)
+% D) Cantilever + UDL (L = 0.5): M(0) = -w*L^2/2               = -125 N*m (hogging)
+%                v(L) = w*L^4/(8*E*I) = 62.5/416666.67         = 1.5e-4 m (down)
+% E) Overhang (span l = 0.75, overhang a = 0.25, P at tip):
+%                M at roller = -P*a = -1000*0.25               = -250 N*m (hogging)
+%                v(tip) = P*a^2*(l + a)/(3*E*I) = 62.5/156250  = 4.0e-4 m (down)
+%                max uplift in span at x = l/sqrt(3)           = 0.4330127 m
+%                  v = P*a*l^2/(9*sqrt(3)*E*I)
+%                    = 140.625/811898.8                        = 1.7320508e-4 m (UP)
+% F) SS + CCW couple C = 100 at L/2:
+%                M(L/2-) = R_a*0.5 = 100*0.5                   = +50 N*m
+%                M(L/2+) = 50 - C                              = -50 N*m
+%                v(L/2) = 0 (antisymmetric deflected shape)
+% G) Superposition, A + B together:
+%                M(L/2) = 125 + 250 = 375 N*m;  v(L/2) = 2.5e-4 + 4.0e-4 = 6.5e-4 m
+% H) SS + UDL on left half: V(x) = R_a - w*x = 0 at x = 375/1000 = 0.375 m
+%                M_max = 375*0.375 - 1000*0.375^2/2
+%                      = 140.625 - 70.3125                     = 70.3125 N*m
+% -------------------------------------------------------------------------
 
 clear; clc;
 
@@ -342,6 +373,84 @@ model_checks = {
     'Empty load list is rejected',                        throws(@() validate_beam_model(setfield(m_ok, 'loads', struct([]))), 'validate_beam_model:noLoads')
 };
 num_failed = num_failed + check_flags(model_checks);
+
+%% ========================================================================
+% v1.2: MOMENT, SLOPE, DEFLECTION, SUPERPOSITION (hand calcs A-H above)
+% =========================================================================
+sec = section_properties(0.025, 0.05);
+cases.G = beam_model(1.0, 200e9, 0.025, 0.05, ss, [distributed_load(1000, 0, 1), point_load(1000, 0.5)]);
+
+rA = beam_analysis(cases.A, sec, [0, 0.5, 1]);
+rB = beam_analysis(cases.B, sec, [0, 0.5, 1]);
+rB_left = beam_analysis(cases.B, sec, 0.5, 'left');
+rC = beam_analysis(cases.C, sec, [0, 0.25, 1]);
+rD = beam_analysis(cases.D, sec, [0, 0.5]);
+rE = beam_analysis(cases.E, sec, [0, 0.75/sqrt(3), 0.75, 1]);
+rF = beam_analysis(cases.F, sec, [0, 0.5, 1]);
+rF_left = beam_analysis(cases.F, sec, 0.5, 'left');
+rG = beam_analysis(cases.G, sec, [0, 0.5, 1]);
+xH = beam_x_grid(cases.H, sec, 50);           % coarse grid on purpose: the
+rH = beam_analysis(cases.H, sec, xH);         % V = 0 point must still be found
+xE = beam_x_grid(cases.E, sec, 50);
+
+fprintf('------------------------------------------------------------------------------------------\n');
+fprintf(' v1.2 MOMENT, SLOPE AND DEFLECTION (Macaulay + superposition vs handbook formulas)\n');
+fprintf('------------------------------------------------------------------------------------------\n');
+analysis_benchmarks = {
+    'A  SS+UDL: M(L/2)',         'N*m',   125,           rA.moment(2)
+    'A  SS+UDL: sigma max',      'Pa',    12.0e6,        rA.max_stress
+    'A  SS+UDL: |v(L/2)|',       'm',     2.5e-4,        -rA.deflection(2)
+    'A  SS+UDL: |slope(0)|',     'rad',   8.0e-4,        -rA.slope(1)
+    'B  SS+P: M(L/2)',           'N*m',   250,           rB.moment(2)
+    'B  SS+P: |v(L/2)|',         'm',     4.0e-4,        -rB.deflection(2)
+    'B  SS+P: V(L/2-)',          'N',     500,           rB_left.shear
+    'B  SS+P: V(L/2+)',          'N',     -500,          rB.shear(2)
+    'C  P at L/4: M under load', 'N*m',   187.5,         rC.moment(2)
+    'C  P at L/4: |v| at load',  'm',     2.25e-4,       -rC.deflection(2)
+    'D  Cant+UDL: M(0)',         'N*m',   -125,          rD.moment(1)
+    'D  Cant+UDL: |v(L)|',       'm',     1.5e-4,        -rD.deflection(2)
+    'E  Overhang: M at roller',  'N*m',   -250,          rE.moment(3)
+    'E  Overhang: |v(tip)|',     'm',     4.0e-4,        -rE.deflection(4)
+    'E  Overhang: uplift v',     'm',     1.7320508e-4,  rE.deflection(2)
+    'F  Couple: M(L/2-)',        'N*m',   50,            rF_left.moment
+    'F  Couple: M(L/2+)',        'N*m',   -50,           rF.moment(2)
+    'G  A+B: M(L/2)',            'N*m',   375,           rG.moment(2)
+    'G  A+B: |v(L/2)|',          'm',     6.5e-4,        -rG.deflection(2)
+    'H  Half UDL: x at V = 0',   'm',     0.375,         rH.x_max_moment
+    'H  Half UDL: M max',        'N*m',   70.3125,       rH.max_moment
+};
+num_failed = num_failed + check_values(analysis_benchmarks, relative_tolerance);
+
+% v1.0 regression through the NEW solver: cantilever + tip load must match
+% cantilever_analysis point-for-point.
+x_reg   = linspace(0, beam.L, 201);
+old     = cantilever_analysis(beam, section, x_reg);
+new_cant = beam_analysis(beam_model(beam.L, beam.E, beam.b, beam.h, ...
+                         struct('type', 'cantilever'), point_load(beam.P, beam.L)), section, x_reg);
+match = @(a, b) max(abs(a - b)) <= 1e-9 * max(abs(b));
+
+% Superposition: G analysed in one go must equal A + B analysed separately.
+xs  = linspace(0, 1, 101);
+sA  = beam_analysis(cases.A, sec, xs);
+sB  = beam_analysis(cases.B, sec, xs);
+sG  = beam_analysis(cases.G, sec, xs);
+
+[~, iE] = min(abs(xE - 0.75/sqrt(3)));
+fprintf('------------------------------------------------------------------------------------------\n');
+analysis_checks = {
+    'Regression: new solver = v1.0 cantilever (V, M)',   match(new_cant.shear, old.shear) && match(new_cant.moment, old.moment)
+    'Regression: new solver = v1.0 cantilever (v, sigma)', match(new_cant.deflection, old.deflection) && match(new_cant.stress_top, old.stress_top)
+    'Superposition: M(A+B) = M(A) + M(B) everywhere',    match(sG.moment, sA.moment + sB.moment)
+    'Superposition: v(A+B) = v(A) + v(B) everywhere',    match(sG.deflection, sA.deflection + sB.deflection)
+    'M = 0 at pinned / free ends (A, B, C, E, F)',       all(abs([rA.moment([1 3]), rB.moment([1 3]), rC.moment([1 3]), rE.moment([1 4]), rF.moment(1)]) < 1e-9)
+    'v = 0 at the supports (A, B, E)',                   all(abs([rA.deflection([1 3]), rB.deflection([1 3]), rE.deflection([1 3])]) < 1e-15)
+    'Cantilever: slope = 0 and v = 0 at fixed end',      rD.slope(1) == 0 && rD.deflection(1) == 0
+    'Couple: v(L/2) = 0 by antisymmetry',                abs(rF.deflection(2)) < 1e-15
+    'Overhang: span lifts UP, tip goes DOWN',            rE.deflection(2) > 0 && rE.deflection(4) < 0
+    'Grid includes the zero-slope point x = l/sqrt(3)',  abs(xE(iE) - 0.75/sqrt(3)) < 1e-9
+    'Point outside the beam is rejected',                throws(@() beam_analysis(cases.A, sec, 1.1), 'beam_analysis:outsideBeam')
+};
+num_failed = num_failed + check_flags(analysis_checks);
 
 %% ========================================================================
 % SUMMARY
